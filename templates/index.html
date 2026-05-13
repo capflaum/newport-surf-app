@@ -1,0 +1,278 @@
+<!-- templates/index.html -->
+<!DOCTYPE html>
+<html>
+<head>
+  <title>OC Surf Forecast</title>
+  <link rel='stylesheet' href='https://unpkg.com/leaflet/dist/leaflet.css'>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f0f4f8; }
+    header { background: #1B4F8A; color: white; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
+    header h1 { margin: 0 0 10px 0; }
+    select { padding: 8px; font-size: 16px; border-radius: 4px; border: none; }
+    #conditions-card { display: flex; gap: 15px; margin-bottom: 20px; flex-wrap: wrap; }
+    .stat-box { background: white; padding: 20px; border-radius: 8px; flex: 1; min-width: 150px;
+                box-shadow: 0 2px 6px rgba(0,0,0,0.1); text-align: center; }
+    .stat-box h3 { margin: 0 0 8px 0; color: #1B4F8A; font-size: 14px; }
+    .stat-box p  { margin: 0; font-size: 28px; font-weight: bold; color: #333; }
+    #chart-container { background: white; padding: 20px; border-radius: 8px;
+                       box-shadow: 0 2px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    #map { border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    #tide-table { background: white; padding: 20px; border-radius: 8px;
+                  box-shadow: 0 2px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: #1B4F8A; color: white; padding: 10px; }
+    td { padding: 10px; border-bottom: 1px solid #eee; text-align: center; }
+    tr:nth-child(even) { background: #f9f9f9; }
+    button { background: #00A8E8; color: white; padding: 12px 24px; border: none;
+             border-radius: 6px; font-size: 16px; cursor: pointer; }
+    button:hover { background: #1B4F8A; }
+    #loading { color: #666; font-style: italic; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>🌊 Newport Beach Surf Forecast</h1>
+    <select id='spot-selector'>
+      {% for spot in spots %}
+        <option value='{{ spot.name }}'>{{ spot.name }}</option>
+      {% endfor %}
+    </select>
+  </header>
+
+  <p id='loading'>Loading surf data...</p>
+
+  <script src='https://cdn.jsdelivr.net/npm/chart.js'></script>
+  <script src='https://unpkg.com/leaflet/dist/leaflet.js'></script>
+
+  <!-- Current Conditions -->
+  <div id='conditions-card'>
+    <div class='stat-box'><h3>Wave Height</h3><p id='stat-wave'>--</p></div>
+    <div class='stat-box'><h3>Swell Period</h3><p id='stat-period'>--</p></div>
+    <div class='stat-box'><h3>Wind Speed</h3><p id='stat-wind'>--</p></div>
+    <div class='stat-box'><h3>Water Temp</h3><p id='stat-temp'>--</p></div>
+  </div>
+
+  <!-- Tide Table -->
+  <div id='tide-table'>
+    <h2 style='color:#1B4F8A; margin-top:0'>Tide Table</h2>
+    <div id='tide-content'>Loading tides...</div>
+  </div>
+
+  <button onclick='exportCSV()'>⬇ Export CSV</button>
+
+  <!-- Windy Animated Map -->
+<div id='windy-map-container' style='background:white; padding:20px; border-radius:8px; box-shadow:0 2px 6px rgba(0,0,0,0.1); margin-bottom:20px;'>
+  <h2 style='color:#1B4F8A; margin-top:0'>🌬️ Live Wind & Swell Map</h2>
+
+  <!-- Layer toggle buttons -->
+  <div style='margin-bottom:10px; display:flex; gap:10px; flex-wrap:wrap;'>
+    <button onclick="setWindyLayer('wind')">💨 Wind</button>
+    <button onclick="setWindyLayer('waves')">🌊 Waves</button>
+    <button onclick="setWindyLayer('swell1')">🏄 Swell</button>
+    <button onclick="setWindyLayer('rain')">🌧️ Rain</button>
+  </div>
+
+  <!-- Windy Iframe Embed — most reliable method -->
+  <iframe
+    id='windy-iframe'
+    width='100%'
+    height='450px'
+    src='https://embed.windy.com/embed2.html?lat=33.594&lon=-117.882&detailLat=33.594&detailLon=-117.882&width=650&height=450&zoom=11&level=surface&overlay=wind&product=ecmwf&menu=&message=true&marker=true&calendar=now&pressure=&type=map&location=coordinates&detail=&metricWind=kt&metricTemp=%C2%B0F&radarRange=-1'
+    frameborder='0'
+    style='border-radius:8px;'
+  ></iframe>
+</div>
+
+
+  <!-- Layer toggle buttons -->
+  <div style='margin-bottom:10px'>
+    <button onclick="setWindyLayer('wind')">💨 Wind</button>
+    <button onclick="setWindyLayer('waves')">🌊 Waves</button>
+    <button onclick="setWindyLayer('swell1')">🏄 Swell</button>
+    <button onclick="setWindyLayer('rain')">🌧️ Rain</button>
+  </div>
+
+
+<!-- Regular Leaflet spot marker map -->
+<div id='map' style='height:450px; border-radius:4px; margin-top:20px'></div>
+  
+  <!-- Wave Chart -->
+  <div id='chart-container'>
+    <h2 style='color:#1B4F8A; margin-top:0'>24-Hour Wave Forecast</h2>
+    <canvas id='wave-chart' height='100'></canvas>
+  </div>
+ 
+
+  <script>
+
+
+    // ── Pass spots from Flask into JavaScript ──
+    const spots = {{ spots | tojson }};
+
+    // ── Initialize Map ──
+    const leafletMap = L.map('map').setView([33.6595, -117.9988], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(leafletMap);
+    spots.forEach(spot => {
+      L.marker([spot.lat, spot.lng])
+        .addTo(leafletMap)
+        .bindPopup(`<b>${spot.name}</b>`);
+    });
+
+    // ── Windy Map Setup ──
+const windyOptions = {
+    key: "{{ windy_map_key }}",         // passed from Flask
+    lat: 33.5946,
+    lon: -117.8820,
+    zoom: 11,
+    timestamp: Date.now() / 1000,
+    hourFormat: '12h',
+    graticule: false,
+    layer: 'wind'                        // default layer
+};
+
+// Initialize Windy
+let windyAPI = null;
+
+windyInit(windyOptions, api => {
+    windyAPI = api;
+    const { map: windyMap } = api;
+    spots.forEach(spot => {
+        L.marker([spot.lat, spot.lng])
+            .addTo(windyMap)
+            .bindPopup(`<b>${spot.name}</b>`);
+    });
+});
+
+function setWindyLayer(layer) {
+    const iframe = document.getElementById('windy-iframe');
+    const base = 'https://embed.windy.com/embed2.html';
+    const params = new URLSearchParams({
+        lat: 33.594,
+        lon: -117.882,
+        detailLat: 33.594,
+        detailLon: -117.882,
+        zoom: 11,
+        level: 'surface',
+        overlay: layer,           // ← this changes wind/waves/swell/rain
+        product: 'ecmwf',
+        metricWind: 'kt',
+        metricTemp: '°F',
+        marker: true,
+        message: true
+    });
+    iframe.src = `${base}?${params.toString()}`;
+}
+
+
+    // ── Chart instance (so we can destroy and redraw) ──
+    let waveChart = null;
+
+    // ── Load Surf Data ──
+    async function loadSurfData(spotName) {
+      document.getElementById('loading').textContent = `Loading data for ${spotName}...`;
+      try {
+        const res = await fetch(`/api/surf/${encodeURIComponent(spotName)}`);
+        const data = await res.json();
+
+        if (!data.hours) {
+          document.getElementById('loading').textContent = 'Error loading data. Check your API key.';
+          return;
+        }
+
+        const hours = data.hours.slice(0, 24);
+
+        // Update conditions card with first hour
+        const current = hours[0];
+        const wave = current.waveHeight?.sg || current.waveHeight?.noaa || 0;
+        const period = current.wavePeriod?.sg || current.wavePeriod?.noaa || 0;
+        const wind = current.windSpeed?.sg || current.windSpeed?.noaa || 0;
+        const temp = current.waterTemperature?.sg || current.waterTemperature?.noaa || 0;
+
+        document.getElementById('stat-wave').textContent   = (wave * 3.281).toFixed(1) + ' ft';
+        document.getElementById('stat-period').textContent = period.toFixed(0) + ' sec';
+        document.getElementById('stat-wind').textContent   = (wind * 1.944).toFixed(0) + ' kts';
+        document.getElementById('stat-temp').textContent   = ((temp * 9/5) + 32).toFixed(0) + '°F';
+
+        // Build chart
+        const labels      = hours.map(h => new Date(h.time).getHours() + ':00');
+        const waveHeights = hours.map(h => {
+          const m = h.waveHeight?.sg || h.waveHeight?.noaa || 0;
+          return (m * 3.281).toFixed(2); // convert to feet
+        });
+
+        if (waveChart) waveChart.destroy();
+        waveChart = new Chart(document.getElementById('wave-chart'), {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [{
+              label: 'Wave Height (ft)',
+              data: waveHeights,
+              borderColor: '#00A8E8',
+              backgroundColor: 'rgba(0,168,232,0.1)',
+              fill: true,
+              tension: 0.4,
+              pointRadius: 4
+            }]
+          },
+          options: {
+            responsive: true,
+            plugins: { legend: { display: true } },
+            scales: { y: { beginAtZero: true, title: { display: true, text: 'Feet' } } }
+          }
+        });
+
+        document.getElementById('loading').textContent = `✅ Data loaded for ${spotName}`;
+
+      } catch(err) {
+        document.getElementById('loading').textContent = 'Error: ' + err.message;
+      }
+    }
+
+    // ── Load Tide Data ──
+    async function loadTideData(spotName) {
+      try {
+        const res = await fetch(`/api/tides/${encodeURIComponent(spotName)}`);
+        const data = await res.json();
+        const tides = data.data || [];
+
+        let html = '<table><tr><th>Type</th><th>Time</th><th>Height</th></tr>';
+        tides.slice(0, 8).forEach(tide => {
+          const time = new Date(tide.time).toLocaleString('en-US', {
+            weekday: 'short', month: 'short', day: 'numeric',
+            hour: '2-digit', minute: '2-digit'
+          });
+          const height = ((tide.height || 0) * 3.281).toFixed(1) + ' ft';
+          const type = tide.type === 'HIGH' ? '🔼 High' : '🔽 Low';
+          html += `<tr><td>${type}</td><td>${time}</td><td>${height}</td></tr>`;
+        });
+        html += '</table>';
+        document.getElementById('tide-content').innerHTML = html;
+
+      } catch(err) {
+        document.getElementById('tide-content').textContent = 'Could not load tide data.';
+      }
+    }
+
+    // ── Export CSV ──
+    async function exportCSV() {
+      const spot = document.getElementById('spot-selector').value;
+      const res = await fetch(`/api/export/${encodeURIComponent(spot)}`);
+      const data = await res.json();
+      window.open(data.file);
+    }
+
+    // ── Spot Selector Change ──
+    document.getElementById('spot-selector').addEventListener('change', e => {
+      loadSurfData(e.target.value);
+      loadTideData(e.target.value);
+    });
+
+    // ── Load on Page Start ──
+    loadSurfData('The Wedge');
+    loadTideData('The Wedge');
+  </script>
+
+</body>
+</html>
